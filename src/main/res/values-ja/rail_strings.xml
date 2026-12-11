@@ -13,6 +13,7 @@
     </string-array>
     <string name="rail_like_description">いいね</string>
     <string name="rail_liked_description">いいね済み</string>
+    <string name="rail_unliked_description">いいねを取り消しました</string>
     <string name="rail_fit_description">画面：元の比率</string>
     <string name="rail_zoom_description">画面：自動拡大</string>
     <string name="rail_status_playing">再生中</string>

@@ -10,8 +10,8 @@ const asset = require('node:path').resolve(__dirname, '../src/main/assets/reels-
 const source = fs.readFileSync(asset, 'utf8');
 console.log('# asset SHA-256: ' + crypto.createHash('sha256').update(source).digest('hex'));
 
-function boot(build = () => {}, href = 'https://www.instagram.com/reel/A/', { sourceBridge = true, paused = false } = {}) {
-  const calls = { states: [], sources: [], sourceTimes: [], maps: [], intervals: [], timeouts: [], windowScrolls: [], queries: [], actionResults: [], controls: [], events: new Map() };
+function boot(build = () => {}, href = 'https://www.instagram.com/reel/A/', { sourceBridge = true, paused = false, likeBridge = true } = {}) {
+  const calls = { states: [], likeStates: [], sources: [], sourceTimes: [], maps: [], intervals: [], timeouts: [], windowScrolls: [], queries: [], actionResults: [], controls: [], events: new Map() };
   const location = new URL(href);
   let now = 100000;
   class Element {
@@ -132,12 +132,13 @@ function boot(build = () => {}, href = 'https://www.instagram.com/reel/A/', { so
       return { ...node.css, visibility: visibility || 'visible' };
     },
     addEventListener: (name, fn) => calls.events.set(name, fn),
-    ReelsTv: { actionResult: (...args) => calls.actionResults.push(args), controls: (...args) => calls.controls.push(args), state: (...args) => calls.states.push(args), source: (...args) => { calls.sources.push(args); calls.sourceTimes.push(now); }, loginRequired: () => { calls.loginRequired = (calls.loginRequired || 0) + 1; } },
+    ReelsTv: { actionResult: (...args) => calls.actionResults.push(args), controls: (...args) => calls.controls.push(args), state: (...args) => calls.states.push(args), likeState: (...args) => calls.likeStates.push(args), source: (...args) => { calls.sources.push(args); calls.sourceTimes.push(now); }, loginRequired: () => { calls.loginRequired = (calls.loginRequired || 0) + 1; } },
     setInterval: (fn, delay) => { calls.intervals.push({ fn, delay, due: now + delay }); return calls.intervals.length; },
     setTimeout: (fn, delay) => { calls.timeouts.push({ fn, delay, due: now + delay }); return calls.timeouts.length; },
     scrollBy: options => calls.windowScrolls.push({ ...options })
   };
   if (!sourceBridge) delete sandbox.ReelsTv.source;
+  if (!likeBridge) delete sandbox.ReelsTv.likeState;
   sandbox.window = sandbox;
   sandbox.top = sandbox;
   const context = vm.createContext(sandbox);
@@ -178,6 +179,7 @@ function withButton(label, svg = true) {
 }
 
 const REEL = 'https://www.instagram.com/reel/A/';
+const OTHER_REEL = 'https://www.instagram.com/reel/B/';
 function result(e, action, outcome, request = '1') {
   assert.deepEqual(e.calls.actionResults, [[action, REEL, outcome, request]]);
 }
@@ -256,6 +258,21 @@ test('two second guard blocks repeated and synchronous calls without queueing', 
   assert.deepEqual(repeats, [false, false]);
 });
 
+test('a manual like on a different Reel is not blocked by the previous Reel cooldown', () => {
+  const e = boot(withButton('赞', false));
+  e.article.append(e.el('a', { href: REEL }));
+  assert.equal(e.sandbox.TVReels.like(REEL, '1'), true);
+  e.button.attrs['aria-label'] = '取消赞'; e.tick(750);
+  result(e, 'like', 'liked');
+
+  const next = e.el('article').append(e.media(), e.el('a', { href: OTHER_REEL }));
+  const nextLike = addControl(e, '赞', next);
+  e.article.css.display = 'none'; e.body.append(next);
+  e.sandbox.location.pathname = '/reel/B/';
+  assert.equal(e.sandbox.TVReels.like(OTHER_REEL, '2'), true);
+  assert.equal(e.button.clicks, 1); assert.equal(nextLike.clicks, 1);
+});
+
 for (const failure of ['disabled', 'aria-disabled', 'hidden', 'ambiguous', 'wrong label', 'conflicting labels']) {
   test(`like refuses ${failure} official control and reports unavailable`, () => {
     const e = boot(withButton('Like', false));
@@ -324,7 +341,7 @@ for (const failure of ['multiple videos', 'multiple reel links', 'different rout
   });
 }
 
-for (const boundary of ['hidden', 'paused', 'login dialog', 'verification dialog', 'login route', 'video replaced', 'source changed', 'pagehide', 'popstate', 'cancelActions']) {
+for (const boundary of ['hidden', 'paused', 'login dialog', 'verification dialog', 'login route', 'pagehide', 'popstate', 'cancelActions']) {
   test(`pending like stops across ${boundary} and never confirms a late state`, () => {
     const e = boot(withButton('Like', false));
     assert.equal(e.sandbox.TVReels.like(REEL, '1'), true);
@@ -336,11 +353,6 @@ for (const boundary of ['hidden', 'paused', 'login dialog', 'verification dialog
       dialog.append(login); e.body.append(dialog);
     }
     if (boundary === 'login route') e.sandbox.location.pathname = '/accounts/login/';
-    if (boundary === 'video replaced') {
-      e.v.rect = { left: 2000, top: 0, right: 2100, bottom: 100 };
-      e.article.append(e.media());
-    }
-    if (boundary === 'source changed') e.v.src = 'https://video.synthetic.fbcdn.net/another.mp4';
     if (boundary === 'pagehide' || boundary === 'popstate') e.calls.events.get(boundary)();
     if (boundary === 'cancelActions') e.sandbox.TVReels.cancelActions();
     e.button.attrs['aria-label'] = 'Unlike';
@@ -349,6 +361,190 @@ for (const boundary of ['hidden', 'paused', 'login dialog', 'verification dialog
     assert.equal(e.button.clicks, 1);
   });
 }
+
+for (const replacement of ['button', 'video and source', 'whole card']) {
+  test(`a verified current Reel can confirm after ${replacement} is remounted`, () => {
+    const e = boot(kit => {
+      const refs = withButton('赞')(kit);
+      refs.article.append(kit.el('a', { href: REEL }));
+      refs.v.src = 'https://video.synthetic.fbcdn.net/first.mp4';
+      return refs;
+    }, 'https://www.instagram.com/reels/');
+    assert.equal(e.sandbox.TVReels.like(REEL, '1'), true);
+    e.button.children[0].attrs['aria-label'] = '取消赞';
+    e.tick(450);
+    assert.equal(e.calls.actionResults.length, 0);
+    let replacementLike = e.button;
+    if (replacement === 'button') {
+      e.article.children = e.article.children.filter(node => node !== e.button);
+      replacementLike = addControl(e, '取消赞');
+    } else if (replacement === 'video and source') {
+      removeVideo(e);
+      e.tick(150); // React can detach the old player before mounting the replacement.
+      const video = e.media(); video.src = 'https://video.synthetic.fbcdn.net/reloaded.mp4';
+      e.article.append(video);
+    } else {
+      e.body.children = [];
+      e.tick(150);
+      const video = e.media(); video.src = 'https://video.synthetic.fbcdn.net/reloaded.mp4';
+      const card = e.el('article').append(video, e.el('a', { href: '/reels/A/?from=feed' }));
+      e.body.append(card);
+      replacementLike = addControl(e, '取消赞', card);
+    }
+    e.tick(300);
+    assert.equal(e.calls.actionResults.length, 0, 'state must settle on the remounted control');
+    e.tick(450);
+    result(e, 'like', 'liked');
+    assert.equal(e.button.clicks, 1);
+    if (replacementLike !== e.button) assert.equal(replacementLike.clicks, 0);
+  });
+}
+
+test('a video element can remount in the same card with the same known media', () => {
+  const e = boot(withButton('Like', false));
+  e.v.src = 'https://video.synthetic.fbcdn.net/same.mp4';
+  assert.equal(e.sandbox.TVReels.like(REEL, '1'), true);
+  const video = e.media(); video.src = e.v.src;
+  removeVideo(e); e.article.append(video);
+  e.button.attrs['aria-label'] = 'Unlike'; e.tick(1000);
+  result(e, 'like', 'liked'); assert.equal(e.button.clicks, 1);
+});
+
+for (const change of ['video', 'source', 'card']) {
+  test(`a ${change} change without a matching permalink or media is unconfirmed`, () => {
+    const e = boot(withButton('Like', false));
+    assert.equal(e.sandbox.TVReels.like(REEL, '1'), true);
+    if (change === 'video') { removeVideo(e); e.article.append(e.media()); }
+    if (change === 'source') e.v.src = 'https://video.synthetic.fbcdn.net/different.mp4';
+    if (change === 'card') {
+      e.body.children = [];
+      const next = e.el('article').append(e.media()); e.body.append(next);
+      addControl(e, 'Unlike', next);
+    }
+    e.button.attrs['aria-label'] = 'Unlike'; e.tick(4200);
+    result(e, 'like', 'unconfirmed'); assert.equal(e.button.clicks, 1);
+  });
+}
+
+test('a different on-screen permalink cancels the old request even on the same feed URL', () => {
+  const e = boot(kit => {
+    const refs = withButton('Like', false)(kit);
+    const link = kit.el('a', { href: REEL }); refs.article.append(link);
+    return { ...refs, link };
+  }, 'https://www.instagram.com/reels/');
+  assert.equal(e.sandbox.TVReels.like(REEL, '1'), true);
+  e.link.attrs.href = OTHER_REEL; e.button.attrs['aria-label'] = 'Unlike';
+  e.sandbox.TVReels.state();
+  e.link.attrs.href = REEL;
+  e.tick(4200);
+  assert.deepEqual(e.calls.actionResults, []); assert.equal(e.button.clicks, 1);
+});
+
+test('a new URL must not allow a like while the old Reel media is still mounted', () => {
+  const e = boot(kit => {
+    const refs = withButton('Like', false)(kit);
+    refs.v.src = 'https://video.synthetic.fbcdn.net/previous.mp4';
+    return refs;
+  });
+  e.tick(1100);
+  e.sandbox.location.pathname = '/reel/B/';
+  e.sandbox.TVReels.state();
+  assert.equal(e.calls.controls.at(-1)[1], false);
+  assert.deepEqual(e.calls.likeStates, [[REEL, false]]);
+  assert.equal(e.sandbox.TVReels.like(OTHER_REEL, '1'), false);
+  assert.equal(e.button.clicks, 0);
+  e.v.src = 'https://video.synthetic.fbcdn.net/current.mp4';
+  assert.equal(e.sandbox.TVReels.like(OTHER_REEL, '2'), false, 'new media alone does not prove the recycled control belongs to Reel B');
+  e.article.append(e.el('a', { href: OTHER_REEL }));
+  assert.equal(e.sandbox.TVReels.like(OTHER_REEL, '3'), true);
+  assert.equal(e.button.clicks, 1);
+});
+
+test('a missing or ambiguous heart sends no false and reannounces the known state on recovery', () => {
+  const e = boot(withButton('取消赞', false));
+  assert.deepEqual(e.calls.likeStates, [[REEL, true]]);
+  for (const unavailable of ['hidden', 'duplicate', 'busy']) {
+    const before = e.calls.likeStates.length;
+    const duplicate = unavailable === 'duplicate' && addControl(e, '赞');
+    if (unavailable === 'hidden') e.button.attrs['aria-hidden'] = 'true';
+    if (unavailable === 'busy') e.button.attrs['aria-busy'] = 'true';
+    e.sandbox.TVReels.state();
+    assert.equal(e.calls.likeStates.length, before);
+    assert.equal(e.calls.controls.at(-1)[1], false);
+    e.button.removeAttribute('aria-hidden'); e.button.removeAttribute('aria-busy');
+    if (duplicate) e.article.children = e.article.children.filter(node => node !== duplicate);
+    e.sandbox.TVReels.state();
+    assert.deepEqual(e.calls.likeStates.slice(before), [[REEL, true]]);
+  }
+});
+
+test('like state stays quiet while a click is pending and resends the verified state after rollback', () => {
+  const e = boot(withButton('赞', false));
+  const events = [];
+  e.sandbox.ReelsTv.actionResult = (...args) => events.push(['result', ...args]);
+  e.sandbox.ReelsTv.likeState = (...args) => events.push(['heart', ...args]);
+  assert.equal(e.sandbox.TVReels.like(REEL, '1'), true);
+  e.button.attrs['aria-label'] = '取消赞'; e.tick(600);
+  assert.deepEqual(events, []);
+  e.button.attrs['aria-label'] = '赞'; e.tick(3600);
+  assert.deepEqual(events, [['result', 'like', REEL, 'unconfirmed', '1'], ['heart', REEL, false]]);
+  e.tick(500); assert.equal(events.length, 2);
+  assert.equal(e.button.clicks, 1);
+});
+
+test('verification of a matching heart follows the result and a late rollback is reported separately', () => {
+  const e = boot(withButton('赞', false));
+  const events = [];
+  e.sandbox.ReelsTv.actionResult = (...args) => events.push(['result', ...args]);
+  e.sandbox.ReelsTv.likeState = (...args) => events.push(['heart', ...args]);
+  assert.equal(e.sandbox.TVReels.like(REEL, '1'), true);
+  e.button.attrs['aria-label'] = '取消赞'; e.tick(750);
+  assert.deepEqual(events, [['result', 'like', REEL, 'liked', '1'], ['heart', REEL, true]]);
+  e.button.attrs['aria-label'] = '赞'; e.tick(500);
+  assert.deepEqual(events.slice(2), [['heart', REEL, false]]);
+});
+
+test('cancelling a like clears its result and lets the active Reel report its own state', () => {
+  const e = boot(withButton('取消赞', false));
+  assert.equal(e.sandbox.TVReels.like(REEL, '1'), true);
+  e.sandbox.TVReels.cancelActions();
+  e.sandbox.TVReels.state();
+  assert.deepEqual(e.calls.likeStates, [[REEL, true], [REEL, true]]);
+  e.button.attrs['aria-label'] = '赞'; e.tick(4200);
+  assert.deepEqual(e.calls.likeStates.at(-1), [REEL, false]);
+  assert.deepEqual(e.calls.actionResults, []);
+});
+
+for (const direction of ['next', 'previous']) test(`a pending like never blocks manual ${direction} or reports on the new Reel`, () => {
+  const e = boot(kit => {
+    const refs = withButton('赞', false)(kit);
+    refs.article.append(kit.el('a', { href: REEL }));
+    return refs;
+  });
+  const navigation = e.el('button', { 'aria-label': direction === 'next' ? 'Go to next reel' : 'Go to previous reel' });
+  navigation.onclick = () => {
+    e.sandbox.location.pathname = '/reel/B/';
+    e.article.css.display = 'none';
+    const next = e.el('article').append(e.media(), e.el('a', { href: OTHER_REEL }));
+    e.body.append(next); addControl(e, '取消赞', next);
+  };
+  e.body.append(navigation);
+  assert.equal(e.sandbox.TVReels.like(REEL, '1'), true);
+  assert.equal(e.sandbox.TVReels[direction](REEL), true);
+  e.button.attrs['aria-label'] = '取消赞'; e.tick(4200);
+  assert.equal(navigation.clicks, 1); assert.equal(e.button.clicks, 1);
+  assert.deepEqual(e.calls.actionResults, []);
+  assert.deepEqual(e.calls.likeStates, [[REEL, false], [OTHER_REEL, true]]);
+});
+
+test('the additional like-state callback is optional and does not change the legacy bridge', () => {
+  const e = boot(withButton('Like', false), REEL, { likeBridge: false });
+  assert.deepEqual(e.calls.states[0], [REEL, false, true, false]);
+  assert.equal(e.sandbox.TVReels.like(REEL, '1'), true);
+  e.button.attrs['aria-label'] = 'Unlike'; e.tick(1000);
+  result(e, 'like', 'liked');
+  assert.deepEqual(e.calls.states.at(-1), [REEL, true, true, false]);
+});
 
 for (const [label, message] of [['Not interested', "We'll show fewer posts like this."], ['不感兴趣', '我们会减少推荐此类帖子']]) {
   test(`not interested: exact ${label} and fresh official feedback confirms submitted`, () => {
@@ -688,4 +884,153 @@ for (const direction of ['next', 'previous']) test(`preference pending blocks ma
   assert.equal(e.sandbox.TVReels.like(REEL, '2'), false); assert.equal(e.button.clicks, 0);
   removeVideo(e); e.sandbox.location.pathname = '/reel/B/'; e.article.append(e.media()); e.tick(150);
   result(e, 'notInterested', 'submitted'); assert.equal(option.clicks, 1);
+});
+
+const FIRST_MEDIA = 'https://video.synthetic.fbcdn.net/A.mp4';
+const SECOND_MEDIA = 'https://video.synthetic.fbcdn.net/B.mp4';
+function carousel() {
+  const e = boot(kit => {
+    const refs = oneVideo(kit);
+    const link = kit.el('a', { href: REEL }); refs.article.append(link);
+    refs.v.currentSrc = refs.v.src = FIRST_MEDIA;
+    const next = kit.el('button', { 'aria-label': 'Go to next reel' });
+    const previous = kit.el('div', { role: 'button', 'aria-label': '前往上一条 Reels' });
+    kit.body.append(next, previous);
+    return { ...refs, link, next, previous };
+  });
+  e.tick(1000);
+  e.calls.states.length = e.calls.sources.length = e.calls.sourceTimes.length = 0;
+  e.show = (reel, url) => {
+    e.sandbox.location.href = e.link.attrs.href = reel;
+    e.v.currentSrc = e.v.src = url;
+  };
+  return e;
+}
+
+for (const direction of ['next', 'previous']) {
+  test(`${direction} keeps the old picture until the page switches and verifies media at the stability deadline`, () => {
+    const e = carousel(); const api = e.sandbox.TVReels;
+    assert.equal(api[direction](OTHER_REEL), false, 'a stale requested Reel does not click');
+    assert.equal(api[direction](REEL), true);
+    assert.equal(e[direction].clicks, 1);
+    e.tick(99);
+    assert.deepEqual(e.calls.states, []);
+    e.show(OTHER_REEL, SECOND_MEDIA);
+    e.tick(1);
+    assert.deepEqual(e.calls.states.map(([reel]) => reel), [OTHER_REEL]);
+    e.tick(649);
+    assert.deepEqual(e.calls.sources, []);
+    e.tick(1);
+    assert.deepEqual(e.calls.sources, [[OTHER_REEL, SECOND_MEDIA]]);
+  });
+
+  test(`${direction} times out without retrying the click or emptying the playing Reel`, () => {
+    const e = carousel(); const api = e.sandbox.TVReels;
+    assert.equal(api[direction](REEL), true);
+    e.tick(4999);
+    assert.equal(api[direction](REEL), false);
+    assert.deepEqual(e.calls.states, []);
+    e.tick(1);
+    assert.ok(e.calls.states.every(([reel]) => reel === REEL));
+    assert.equal(e[direction].clicks, 1);
+    assert.equal(api[direction](REEL), true);
+  });
+}
+
+test('disabled official navigation and a single Reel cannot trigger a page change', () => {
+  const e = carousel(); const api = e.sandbox.TVReels;
+  e.next.css.display = 'none'; e.previous.attrs['aria-disabled'] = 'true';
+  assert.equal(api.next(REEL), false);
+  assert.equal(api.previous(REEL), false);
+  e.next.css.display = 'block'; e.sandbox.location.pathname = '/reel/A/embed/';
+  assert.equal(api.next(REEL), false);
+  assert.equal(e.next.clicks + e.previous.clicks, 0);
+});
+
+for (const replace of [false, true]) test(`does not assign previous media to a ${replace ? 'replacement' : 'reused'} video`, () => {
+  const e = carousel();
+  e.next.onclick = () => { e.sandbox.location.href = OTHER_REEL; };
+  assert.equal(e.sandbox.TVReels.next(REEL), true);
+  e.tick(200);
+  assert.deepEqual(e.calls.states, [], 'a new route alone cannot confirm the switch');
+  const v = replace ? e.media() : e.v;
+  if (replace) { removeVideo(e); e.article.append(v); }
+  v.src = v.currentSrc = FIRST_MEDIA;
+  e.link.attrs.href = OTHER_REEL;
+  e.tick(800);
+  assert.equal(e.calls.states.at(-1)[0], OTHER_REEL);
+  assert.deepEqual(e.calls.sources, []);
+  v.src = SECOND_MEDIA;
+  e.tick(1000);
+  assert.deepEqual(e.calls.sources, [], 'currentSrc still points to the old Reel');
+  v.currentSrc = SECOND_MEDIA;
+  v.events.get('loadedmetadata')[0]();
+  e.tick(649);
+  assert.deepEqual(e.calls.sources, []);
+  e.tick(1);
+  assert.deepEqual(e.calls.sources, [[OTHER_REEL, SECOND_MEDIA]]);
+});
+
+test('returning to the previous Reel discards a late candidate for the next Reel', () => {
+  const e = carousel(); const api = e.sandbox.TVReels;
+  e.next.onclick = () => e.show(OTHER_REEL, SECOND_MEDIA);
+  e.previous.onclick = () => e.show(REEL, FIRST_MEDIA);
+  assert.equal(api.next(REEL), true);
+  e.tick(300);
+  assert.equal(api.previous(OTHER_REEL), true);
+  e.tick(749);
+  assert.deepEqual(e.calls.states.map(([reel]) => reel), [OTHER_REEL, REEL]);
+  assert.deepEqual(e.calls.sources, [], 'the abandoned timer must not publish either source');
+  e.tick(1);
+  assert.deepEqual(e.calls.sources, [[REEL, FIRST_MEDIA]]);
+});
+
+for (const boundary of ['background', 'paused', 'verification']) test(`does not publish a pending source after entering ${boundary}`, () => {
+  const e = carousel(); const api = e.sandbox.TVReels;
+  e.next.onclick = () => e.show(OTHER_REEL, SECOND_MEDIA);
+  assert.equal(api.next(REEL), true);
+  e.tick(100);
+  if (boundary === 'background') e.document.hidden = true;
+  if (boundary === 'paused') e.sandbox.__reelsTvPaused = true;
+  if (boundary === 'verification') e.sandbox.location.pathname = '/challenge/';
+  e.tick(3500);
+  assert.deepEqual(e.calls.states.map(([reel]) => reel), [OTHER_REEL]);
+  assert.deepEqual(e.calls.sources, []);
+  assert.equal(api.previous(OTHER_REEL), false);
+  assert.equal(e.previous.clicks, 0);
+});
+
+test('a changed route with no permalink never reports the old video as the next Reel', () => {
+  const e = carousel();
+  e.article.children = [e.v];
+  e.next.onclick = () => { e.sandbox.location.href = OTHER_REEL; };
+  assert.equal(e.sandbox.TVReels.next(REEL), true);
+  e.tick(5100);
+  assert.deepEqual(e.calls.states, []);
+  assert.deepEqual(e.calls.sources, []);
+  e.v.src = e.v.currentSrc = SECOND_MEDIA;
+  e.v.events.get('loadedmetadata')[0]();
+  assert.deepEqual(e.calls.states.map(([reel]) => reel), [OTHER_REEL]);
+  e.tick(650);
+  assert.deepEqual(e.calls.sources, [[OTHER_REEL, SECOND_MEDIA]]);
+});
+
+test('an official rail next to an article works only in its own one-video card', () => {
+  const e = boot(kit => {
+    const card = kit.el('div'), article = kit.el('article'), rail = kit.el('div'), v = kit.media();
+    article.append(v); card.append(article, rail); kit.body.append(card);
+    const button = kit.el('button', { 'aria-label': '赞' });
+    rail.append(button, kit.el('button', { 'aria-label': '评论' }), kit.el('button', { 'aria-label': '分享' }));
+    return { card, rail, button };
+  });
+  e.rail.append(e.el('a', { href: '/comment-author/' }));
+  assert.equal(e.sandbox.TVReels.like(REEL, '1'), false);
+  assert.equal(e.button.clicks, 0);
+  result(e, 'like', 'unavailable');
+  e.calls.actionResults.length = 0;
+  e.rail.children.pop();
+  assert.equal(e.sandbox.TVReels.like(REEL, '2'), true);
+  e.button.attrs['aria-label'] = '取消赞'; e.tick(750);
+  result(e, 'like', 'liked', '2');
+  assert.equal(e.button.clicks, 1);
 });

@@ -304,6 +304,8 @@ public final class OfflineSafetyInstrumentation extends Instrumentation {
                 set("pointerMode", true);
                 set("mediaFailed", true);
                 set("currentURL", reel);
+                navigation[0].doUpdateVisitedHistory((WebView) get("web"),
+                        "https://www.instagram.com/reels/", false);
                 call("updateFavorite");
                 Button[] buttons = (Button[]) get("buttons");
                 check("actions_seven_buttons_keep_indexes", buttons.length == 7
@@ -341,7 +343,13 @@ public final class OfflineSafetyInstrumentation extends Instrumentation {
                     (boolean) get("likeControlAvailable") && (boolean) get("menuControlAvailable")
                             && "[\"Like\",\"More options\"]".equals(get("controlLabels"))));
             String first = actionRequest(0);
-            bridge.state(reel, false, true, false);
+            runOnMainSync(() -> {
+                WebView page = (WebView) get("web");
+                navigation[0].doUpdateVisitedHistory(page, "https://www.instagram.com/reels/?source=feed", false);
+                navigation[0].doUpdateVisitedHistory(page, "https://www.instagram.com/reels/?source=player", false);
+                check("actions_tracking_query_does_not_cancel_like", first.equals(((String[]) get("actionRequests"))[0]));
+            });
+            bridge.likeState(reel, true);
             bridge.actionResult("like", other, "liked", first);
             bridge.actionResult("like", reel, "liked", "wrong-request");
             waitForIdleSync();
@@ -356,11 +364,16 @@ public final class OfflineSafetyInstrumentation extends Instrumentation {
                         && like.getCurrentTextColor() == 0xFF81F0A5);
             });
             bridge.state(reel, false, true, false);
+            bridge.likeState(other, false);
+            waitForIdleSync();
+            runOnMainSync(() -> check("actions_missing_or_other_reel_state_keeps_known_like",
+                    ((Button[]) get("buttons"))[2].getCurrentTextColor() == 0xFF81F0A5));
+            bridge.likeState(reel, false);
             waitForIdleSync();
             runOnMainSync(() -> {
                 Button like = ((Button[]) get("buttons"))[2];
                 check("actions_later_official_false_clears_like", activity.getString(R.string.rail_like_description).contentEquals(like.getText())
-                        && like.getCurrentTextColor() == 0xFFFFFFFF && !(boolean) get("likeStateLocked"));
+                        && like.getCurrentTextColor() == 0xFFFFFFFF && !(boolean) get("reelLiked"));
                 like.performClick();
                 check("actions_new_request_is_unique", Long.parseLong(((String[]) get("actionRequests"))[0])
                         > Long.parseLong(first));
@@ -370,7 +383,7 @@ public final class OfflineSafetyInstrumentation extends Instrumentation {
             waitForIdleSync();
             runOnMainSync(() -> {
                 Button[] buttons = (Button[]) get("buttons");
-                check("actions_unliked_visible", activity.getString(R.string.rail_like_description).contentEquals(buttons[2].getText())
+                check("actions_unliked_visible", activity.getString(R.string.rail_unliked_description).contentEquals(buttons[2].getText())
                         && buttons[2].getCurrentTextColor() == 0xFFFFFFFF);
                 buttons[5].performClick();
                 check("actions_not_interested_pending_visible", !buttons[5].isEnabled()
@@ -438,6 +451,8 @@ public final class OfflineSafetyInstrumentation extends Instrumentation {
             updateLocalActionRoute(navigation[0], "https://www.instagram.com/reels/");
             bridge.state(reel, false, true, false);
             waitForIdleSync();
+            bridge.likeState(reel, true);
+            waitForIdleSync();
             runOnMainSync(() -> {
                 Button[] buttons = (Button[]) get("buttons");
                 buttons[2].performClick();
@@ -445,7 +460,14 @@ public final class OfflineSafetyInstrumentation extends Instrumentation {
                 ((Runnable[]) get("actionTimeouts"))[0].run();
                 check("actions_timeout_unlocks_without_retry", buttons[2].isEnabled()
                         && activity.getString(R.string.rail_like_unconfirmed).contentEquals(buttons[2].getText())
-                        && (long) get("nextActionRequest") == serial && ((String[]) get("actionRequests"))[0] == null);
+                        && (long) get("nextActionRequest") == serial && ((String[]) get("actionRequests"))[0] == null
+                        && buttons[2].getCurrentTextColor() == 0xFF81F0A5);
+            });
+            bridge.likeState(reel, false);
+            waitForIdleSync();
+            runOnMainSync(() -> {
+                Button[] buttons = (Button[]) get("buttons");
+                check("actions_late_official_state_after_timeout", buttons[2].getCurrentTextColor() == 0xFFFFFFFF);
                 buttons[2].performClick();
                 check("actions_manual_attempt_after_timeout", ((String[]) get("actionRequests"))[0] != null);
             });
@@ -751,9 +773,9 @@ public final class OfflineSafetyInstrumentation extends Instrumentation {
         set("nativeReel", reel);
         ((FrameLayout) get("nativeLayer")).setVisibility(View.VISIBLE);
         try {
-            Method start = ReelsTvActivity.class.getDeclaredMethod("startNativeVideo", String.class, int.class, String.class);
+            Method start = ReelsTvActivity.class.getDeclaredMethod("startNativeVideo", String.class, int.class, String.class, boolean.class);
             start.setAccessible(true);
-            start.invoke(activity, Uri.fromFile(fixture).toString(), (int) get("generation"), reel);
+            start.invoke(activity, Uri.fromFile(fixture).toString(), (int) get("generation"), reel, false);
         } catch (ReflectiveOperationException failure) { throw new AssertionError(failure); }
     }
 

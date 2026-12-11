@@ -13,6 +13,7 @@
     </string-array>
     <string name="rail_like_description">讚</string>
     <string name="rail_liked_description">已按讚</string>
+    <string name="rail_unliked_description">已取消讚好</string>
     <string name="rail_fit_description">畫面：原始比例</string>
     <string name="rail_zoom_description">畫面：自動放大</string>
     <string name="rail_status_playing">正在播放</string>

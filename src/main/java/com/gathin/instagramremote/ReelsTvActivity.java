@@ -79,7 +79,7 @@ public final class ReelsTvActivity extends Activity {
     private final Runnable[] actionTimeouts = new Runnable[2];
     private long nextActionRequest;
     private volatile long actionEpoch;
-    private boolean likeStateLocked;
+    private boolean reelLiked;
     private boolean likeControlAvailable, menuControlAvailable;
     private String controlLabels = "[]";
     private String actionHistoryURL;
@@ -92,7 +92,7 @@ public final class ReelsTvActivity extends Activity {
     private TextView status;
     private Button selectedButton;
     private String script, sourceScript, currentURL, nativeReel, cachedReel, cachedSource, publicUserAgent;
-    private Runnable lookup, lookupTimeout, sourceWait;
+    private Runnable lookup, lookupTimeout, sourceWait, navigationTimeout;
     private int generation, cachedPosition;
     private boolean foreground, destroyed, pointerMode, moving, pageReady, nativePrepared, leaving, shouldPlay = true;
     private boolean awaitingLogin, authenticationPage;
@@ -364,7 +364,9 @@ public final class ReelsTvActivity extends Activity {
 
             @Override public void doUpdateVisitedHistory(WebView view, String url, boolean reload) {
                 boolean pendingRemoval = actionRequests[1] != null && !reload && reelsPage(url);
-                if ((reload || !java.util.Objects.equals(actionHistoryURL, url)) && !pendingRemoval) cancelActions();
+                boolean samePath = officialUrl(actionHistoryURL) && officialUrl(url)
+                        && java.util.Objects.equals(Uri.parse(actionHistoryURL).getPath(), Uri.parse(url).getPath());
+                if ((reload || !samePath) && !pendingRemoval) cancelActions();
                 actionHistoryURL = url;
                 if (destroyed || accessBlocked || pageFailed || !officialUrl(url)) return;
                 if (authenticationUrl(url)) {
@@ -381,6 +383,18 @@ public final class ReelsTvActivity extends Activity {
                         web.evaluateJavascript("window.__reelsTvPaused=false;", null);
                         web.evaluateJavascript(script, null);
                         web.evaluateJavascript("if(window.TVReels)window.TVReels.state();", null);
+                    }
+                } else if (navigationTimeout != null && !reload && foreground && !awaitingLogin
+                        && !authenticationPage && reelsPage(url)) {
+                    String path = Uri.parse(url).getPath();
+                    if (path.matches("/reels?/[A-Za-z0-9_-]+/?")) {
+                        String reel = "https://www.instagram.com/reel/" + Uri.parse(url).getLastPathSegment() + "/";
+                        // A specific official route can reuse only the already verified source for that exact Reel.
+                        if (!reel.equals(currentURL) && actionPageMatches(reel) && reelSources.get(reel) != null) {
+                            selectReel(reel);
+                            updateFavorite();
+                            resumeNative();
+                        } else web.evaluateJavascript("if(window.TVReels)window.TVReels.state();", null);
                     }
                 }
             }
@@ -456,9 +470,10 @@ public final class ReelsTvActivity extends Activity {
         @JavascriptInterface public void source(String reel, String source) {
             handler.post(() -> {
                 if (destroyed || !foreground || accessBlocked || awaitingLogin || !officialUrl(web.getUrl()) || !reelUrl(reel)
+                        || navigationTimeout != null || !actionPageMatches(reel)
                         || !nativeCurrent(generation, reel) || resolver == null && sourceWait == null || nativeVideo != null
                         || source == null || !mediaUrl(source)) return;
-                startNativeVideo(source, generation, reel);
+                startNativeVideo(source, generation, reel, false);
             });
         }
 
@@ -487,28 +502,33 @@ public final class ReelsTvActivity extends Activity {
             });
         }
 
-        @JavascriptInterface public void state(String url, boolean liked, boolean video, boolean playing) {
+        @JavascriptInterface public void state(String url, boolean ignoredLiked, boolean video, boolean playing) {
             long epoch = actionEpoch;
             handler.post(() -> {
                 if (epoch != actionEpoch || destroyed || !foreground || accessBlocked || awaitingLogin || authenticationPage
                         || pageFailed || pageDialog != null && pageDialog.isShowing()
                         || !officialUrl(web.getUrl())) return;
-                String nextURL = video && actionPageMatches(url) ? url : null;
+                if (video && reelUrl(url) && !actionPageMatches(url)) return;
+                String nextURL = video && reelUrl(url) && actionPageMatches(url) ? url : null;
                 if (nextURL == null) {
+                    if (navigationTimeout != null) return;
                     if (currentURL != null) clearReel();
                     status.setText(awaitingLogin ? getString(R.string.msg_login_official) : getString(R.string.msg_wait_video));
                     return;
                 }
-                if (!nextURL.equals(currentURL)) {
-                    cancelActions();
-                    stopNative();
-                    currentURL = nextURL;
-                    shouldPlay = true;
-                    web.evaluateJavascript("if(window.TVReels)window.TVReels.state();", null);
-                }
-                if (!likeStateLocked) showLikeState(liked ? R.string.rail_liked_description : R.string.rail_like_description, liked);
+                if (!nextURL.equals(currentURL)) selectReel(nextURL);
                 updateFavorite();
                 resumeNative();
+            });
+        }
+
+        @JavascriptInterface public void likeState(String reel, boolean liked) {
+            long epoch = actionEpoch;
+            handler.post(() -> {
+                if (epoch != actionEpoch || actionRequests[0] != null || !actionsAvailable()
+                        || !currentURL.equals(reel) || reelLiked == liked) return;
+                reelLiked = liked;
+                showLikeState(liked ? R.string.rail_liked_description : R.string.rail_like_description, liked);
             });
         }
 
@@ -632,7 +652,18 @@ public final class ReelsTvActivity extends Activity {
         pageDialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(System.currentTimeMillis() >= retryAfter);
     }
 
+    private void selectReel(String reel) {
+        cancelNavigation();
+        cancelActions();
+        stopNative();
+        currentURL = reel;
+        mediaFailed = false;
+        shouldPlay = true;
+        web.evaluateJavascript("if(window.TVReels)window.TVReels.state();", null);
+    }
+
     private void clearReel() {
+        cancelNavigation();
         cancelActions();
         stopNative();
         mediaFailed = false;
@@ -681,10 +712,9 @@ public final class ReelsTvActivity extends Activity {
         int token = generation;
         String expectedReel = currentURL;
         showNativeMessage(getString(R.string.msg_open_video));
-        if (expectedReel.equals(cachedReel) && cachedSource != null) {
-            startNativeVideo(cachedSource, token, expectedReel);
-        } else if (reelSources.get(expectedReel) != null) {
-            startNativeVideo(reelSources.get(expectedReel), token, expectedReel);
+        String knownSource = expectedReel.equals(cachedReel) ? cachedSource : reelSources.get(expectedReel);
+        if (knownSource != null) {
+            startNativeVideo(knownSource, token, expectedReel, true);
         } else if (userRetry) resolveNative(token, expectedReel);
         else {
             sourceWait = () -> {
@@ -793,7 +823,7 @@ public final class ReelsTvActivity extends Activity {
                                 failNative(getString(R.string.msg_video_unavailable));
                                 return;
                             }
-                            startNativeVideo((String) result, token, expectedReel);
+                            startNativeVideo((String) result, token, expectedReel, false);
                             return;
                         }
                     } catch (JSONException invalidResult) {
@@ -814,7 +844,7 @@ public final class ReelsTvActivity extends Activity {
         handler.postDelayed(lookup, 500);
     }
 
-    private void startNativeVideo(String source, int token, String expectedReel) {
+    private void startNativeVideo(String source, int token, String expectedReel, boolean fromCache) {
         if (!nativeCurrent(token, expectedReel)) return;
         closeResolver();
         if (!expectedReel.equals(cachedReel)) cachedPosition = 0;
@@ -840,6 +870,14 @@ public final class ReelsTvActivity extends Activity {
 
             @Override public void onError(int errorCode) {
                 if (!nativeCurrent(token, expectedReel)) return;
+                if (fromCache && nativeVideo != null && !nativeVideo.hasFirstFrame() && mediaUrl(source)) {
+                    // The page may have refreshed this Reel's media URL since we last played it.
+                    reelSources.remove(expectedReel);
+                    stopNative();
+                    cachedSource = null;
+                    resumeNative();
+                    return;
+                }
                 android.util.Log.w("ReelsTV", "Playback error " + errorCode);
                 failNative(getString(R.string.msg_playback_failed));
             }
@@ -921,7 +959,7 @@ public final class ReelsTvActivity extends Activity {
         boolean pictureReady = nativeVideo != null && nativeVideo.hasFirstFrame();
         String path = web == null || web.getUrl() == null ? "" : Uri.parse(web.getUrl()).getPath();
         boolean embed = path != null && path.endsWith("/embed/");
-        boolean listAvailable = available && (pictureReady || mediaFailed) && !embed && actionRequests[1] == null;
+        boolean listAvailable = available && !embed && actionRequests[1] == null;
         for (int i = 0; i < 2; i++) {
             buttons[i].setEnabled(listAvailable);
             buttons[i].setAlpha(listAvailable ? 1f : .45f);
@@ -960,7 +998,7 @@ public final class ReelsTvActivity extends Activity {
     }
 
     private boolean actionsAvailable() {
-        return actionContextAvailable() && actionPageMatches(currentURL);
+        return navigationTimeout == null && actionContextAvailable() && actionPageMatches(currentURL);
     }
 
     private void updateActionButtons() {
@@ -987,7 +1025,7 @@ public final class ReelsTvActivity extends Activity {
             actionRequests[i] = null;
             actionReels[i] = null;
         }
-        likeStateLocked = false;
+        reelLiked = false;
         likeControlAvailable = false;
         menuControlAvailable = false;
         controlLabels = "[]";
@@ -1012,8 +1050,7 @@ public final class ReelsTvActivity extends Activity {
         actionRequests[index] = requestId;
         actionReels[index] = reel;
         if (index == 0) {
-            likeStateLocked = true;
-            showLikeState(R.string.rail_like_pending, false);
+            showLikeState(R.string.rail_like_pending, reelLiked);
         } else buttons[5].setText(R.string.rail_not_interested_pending);
         updateFavorite();
         actionTimeouts[index] = () -> {
@@ -1036,13 +1073,14 @@ public final class ReelsTvActivity extends Activity {
         actionReels[index] = null;
         if (index == 0) {
             int description = "liked".equals(outcome) ? R.string.rail_liked_description
-                    : "unliked".equals(outcome) ? R.string.rail_like_description
+                    : "unliked".equals(outcome) ? R.string.rail_unliked_description
                     : "unavailable".equals(outcome) ? R.string.rail_like_unavailable : R.string.rail_like_unconfirmed;
-            showLikeState(description, "liked".equals(outcome));
-            if ("liked".equals(outcome) || "unliked".equals(outcome)) {
-                likeStateLocked = false;
+            boolean confirmed = "liked".equals(outcome) || "unliked".equals(outcome);
+            if (confirmed) reelLiked = "liked".equals(outcome);
+            showLikeState(description, reelLiked);
+            if (confirmed) {
                 Toast.makeText(this, buttons[2].getContentDescription(), Toast.LENGTH_SHORT).show();
-            }
+            } else web.evaluateJavascript("if(window.TVReels)window.TVReels.state();", null);
         } else {
             buttons[5].setText("submitted".equals(outcome) ? R.string.rail_not_interested_done
                     : "unavailable".equals(outcome) ? R.string.rail_not_interested_unavailable : R.string.rail_not_interested_unconfirmed);
@@ -1052,29 +1090,31 @@ public final class ReelsTvActivity extends Activity {
     }
 
     private void command(String action) {
-        if (!foreground || accessBlocked || awaitingLogin || pageFailed || !pageReady
-                || actionRequests[1] != null || !officialUrl(web.getUrl())) return;
-        String expectedReel = currentURL;
-        if ("previous".equals(action) || "next".equals(action)) {
-            String path = Uri.parse(web.getUrl()).getPath();
-            if (path != null && path.endsWith("/embed/")) {
-                status.setText(getString(R.string.msg_single_video));
-                return;
-            }
-            clearReel();
-            if (!pointerMode) {
-                nativeLayer.setVisibility(View.VISIBLE);
-                showNativeMessage(getString(R.string.msg_switching));
-            }
+        if (!foreground || accessBlocked || awaitingLogin || authenticationPage || pageFailed || !pageReady
+                || navigationTimeout != null || actionRequests[1] != null || !actionPageMatches(currentURL)) return;
+        if (Uri.parse(web.getUrl()).getPath().endsWith("/embed/")) {
+            status.setText(getString(R.string.msg_single_video));
+            return;
         }
-        web.evaluateJavascript("(function(){return !!(window.TVReels&&window.TVReels." + action + "());})()", result -> {
-            if (!destroyed && foreground && !"true".equals(result)) {
-                currentURL = expectedReel;
-                updateFavorite();
-                resumeNative();
-                status.setText(getString(R.string.msg_switch_failed));
-            }
+        Runnable timeout = () -> {
+            cancelNavigation();
+            updateFavorite();
+            status.setText(R.string.msg_switch_failed);
+        };
+        navigationTimeout = timeout;
+        status.setText(R.string.msg_switching);
+        updateActionButtons();
+        handler.postDelayed(timeout, 5500);
+        web.evaluateJavascript("!!(window.TVReels&&window.TVReels." + action
+                + "(" + JSONObject.quote(currentURL) + "))", result -> {
+            if (navigationTimeout == timeout && !"true".equals(result)) timeout.run();
         });
+    }
+
+    private void cancelNavigation() {
+        if (navigationTimeout == null) return;
+        handler.removeCallbacks(navigationTimeout);
+        navigationTimeout = null;
     }
 
     private void rotateVideo() {
@@ -1097,7 +1137,7 @@ public final class ReelsTvActivity extends Activity {
     }
 
     private void favorite() {
-        if (leaving) return;
+        if (leaving || navigationTimeout != null) return;
         if (!foreground || !pageReady || accessBlocked || awaitingLogin || pageFailed
                 || !reelsPage(web.getUrl()) || !reelUrl(currentURL)
                 || !currentURL.equals(cachedReel) || cachedSource == null || !mediaUrl(cachedSource)
@@ -1165,6 +1205,7 @@ public final class ReelsTvActivity extends Activity {
             }
             if (key != KeyEvent.KEYCODE_DPAD_LEFT) return super.dispatchKeyEvent(event);
             consumedKeys.put(key, true);
+            cancelNavigation();
             pointerMode = true;
             stopNative();
             nativeLayer.setVisibility(View.GONE);
@@ -1238,6 +1279,7 @@ public final class ReelsTvActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
+        cancelNavigation();
         cancelActions();
         if (accessBlocked || pageFailed || awaitingLogin) {
             finish();
@@ -1292,6 +1334,7 @@ public final class ReelsTvActivity extends Activity {
 
     @Override protected void onPause() {
         foreground = false;
+        cancelNavigation();
         cancelActions();
         stopMoving();
         stopNative();

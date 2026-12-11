@@ -13,6 +13,7 @@
     </string-array>
     <string name="rail_like_description">좋아요</string>
     <string name="rail_liked_description">좋아요 표시됨</string>
+    <string name="rail_unliked_description">좋아요를 취소했습니다</string>
     <string name="rail_fit_description">화면: 원래 비율</string>
     <string name="rail_zoom_description">화면: 자동 확대</string>
     <string name="rail_status_playing">재생 중</string>

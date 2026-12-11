@@ -34,7 +34,12 @@
   let reported = '';
   let changingFrom = '';
   let changeStarted = 0;
-  let lastLikeAt = null;
+  const switchWindow = 5000;
+  const sourceSettle = 650;
+  let reportedLike = '';
+  let lastLikeAnchor = null;
+  const likeCardOwners = new WeakMap();
+  const likeClicks = new Map();
   let pendingAction = null;
   const likeLabels = /^(Like|Unlike|赞|赞了|已赞|取消赞|点赞|取消点赞)$/i;
   const unlikeLabels = /^(Unlike|赞了|已赞|取消赞|取消点赞)$/i;
@@ -44,7 +49,7 @@
   let sourceCandidate = null;
   let changingMedia = null;
   function pauseWebMedia(media) {
-    media.muted = true;
+    if (!media.muted) media.muted = true;
     if (!media.paused) media.pause();
   }
   document.addEventListener('play', event => {
@@ -54,17 +59,24 @@
   }, true);
   function visibleArea(node) {
     const r = node.getBoundingClientRect();
-    if (getComputedStyle(node).visibility === 'hidden' || getComputedStyle(node).display === 'none') return 0;
-    return Math.max(0, Math.min(r.right, innerWidth) - Math.max(r.left, 0))
+    const area = Math.max(0, Math.min(r.right, innerWidth) - Math.max(r.left, 0))
       * Math.max(0, Math.min(r.bottom, innerHeight) - Math.max(r.top, 0));
+    if (area === 0) return 0;
+    const style = getComputedStyle(node);
+    return style.visibility === 'hidden' || style.display === 'none' ? 0 : area;
   }
   function video() {
-    return [...document.querySelectorAll('video')].filter(v => visibleArea(v) > 0)
-      .sort((a, b) => visibleArea(b) - visibleArea(a))[0] || null;
+    let current = null, area = 0;
+    for (const v of document.querySelectorAll('video')) {
+      const visible = visibleArea(v);
+      if (visible > area) { current = v; area = visible; }
+    }
+    return current;
   }
   function container(v) {
     const article = v.closest('article');
-    if (article) return article;
+    if (article && [...article.querySelectorAll('button,[role="button"]')].some(node =>
+        controlLabel(node).some(label => likeLabels.test(label) || moreLabels.test(label)))) return article;
     for (let p = v.parentElement; p && p !== document.body; p = p.parentElement) {
       if (p.querySelectorAll('video').length === 1
           && [...p.querySelectorAll('button,[role="button"]')].some(node => controlLabel(node).some(
@@ -82,8 +94,7 @@
         ? 'https://www.instagram.com/reel/' + match[1] + '/' : '';
     } catch (_) { return ''; }
   }
-  function reelUrl(v) {
-    const scope = container(v);
+  function reelUrl(v, scope = container(v)) {
     const links = [...scope.querySelectorAll('a[href]')].map(a => canonical(a.href)).filter(Boolean);
     const unique = [...new Set(links)];
     if (unique.length === 1) return unique[0];
@@ -105,46 +116,51 @@
         && /^\/reels\/audio\/[0-9]+\/?$/.test(url.pathname);
     } catch (_) { return false; }
   }
-  function actionRail(node, v) {
-    const reel = reelUrl(v);
+  function actionRail(node, reel) {
     if ([...node.querySelectorAll('a[href]')].some(link => !controlRailLink(link, reel))) return false;
     const labels = [...node.querySelectorAll('button,[role="button"]')]
       .filter(control => visibleArea(control) > 0).flatMap(controlLabel);
     return labels.some(label => /^(Comment|评论)$/i.test(label))
       && labels.some(label => /^(Share|Share Post|分享|分享帖子)$/i.test(label));
   }
-  function sameControlScope(v, button) {
-    if (button.closest('article') !== v.closest('article')
-        || button.closest('[role="dialog"],[role="menu"]') !== v.closest('[role="dialog"],[role="menu"]')) return false;
+  function sameControlScope(v, button, scope, reel) {
+    const article = v.closest('article');
+    if (button.closest('[role="dialog"],[role="menu"]') !== v.closest('[role="dialog"],[role="menu"]')) return false;
+    if (button.closest('article') !== article) {
+      // In the desktop grid the official action rail can be a sibling of the player's article.
+      if (!article || button.closest('article') || scope === article) return false;
+      for (let p = button.parentElement; p && p !== scope && !p.querySelector('video'); p = p.parentElement) {
+        if (actionRail(p, reel)) return true;
+      }
+      return false;
+    }
     const list = button.closest('ul,ol,[role="list"]');
     if (list !== v.closest('ul,ol,[role="list"]')) {
       if (!list || list.querySelector('video') || /^(Comments|评论|留言)$/i.test(list.getAttribute('aria-label') || '')
-          || !actionRail(list, v)) return false;
+          || !actionRail(list, reel)) return false;
     } else if (button.closest('li,[role="listitem"]') !== v.closest('li,[role="listitem"]')) return false;
-    const scope = container(v);
     for (let parent = button.parentElement; parent && parent !== scope; parent = parent.parentElement) {
       if (parent.querySelector('a[href]') && !parent.querySelector('video')
-          && [...parent.querySelectorAll('a[href]')].some(link => !controlRailLink(link, reelUrl(v)))) return false;
-      if (actionRail(parent, v)) return true;
+          && [...parent.querySelectorAll('a[href]')].some(link => !controlRailLink(link, reel))) return false;
+      if (actionRail(parent, reel)) return true;
     }
     return button.parentElement === scope;
   }
-  function currentControls(v, labels) {
-    const scope = container(v);
+  function currentControls(v, labels, scope = container(v), reel = reelUrl(v, scope)) {
     if (!scope || scope.querySelectorAll('video').length !== 1) return [];
     return [...scope.querySelectorAll('button,[role="button"]')].filter(button => {
       const names = controlLabel(button);
       return names.length > 0 && names.every(name => labels.test(name)) && visibleArea(button) > 0
-        && sameControlScope(v, button);
+        && sameControlScope(v, button, scope, reel);
     });
   }
-  function likeButton(v) {
-    const buttons = currentControls(v, likeLabels);
+  function likeButton(anchor) {
+    const buttons = currentControls(anchor.video, likeLabels, anchor.scope, anchor.reel)
+      .filter(button => !button.closest('[aria-hidden="true"],[hidden]'));
     return buttons.length === 1 ? buttons[0] : null;
   }
-  function likeState(v) {
-    const button = likeButton(v);
-    if (!button) return '';
+  function likeState(button) {
+    if (!button || !enabled(button) || button.getAttribute('aria-busy') === 'true') return '';
     const states = new Set(controlLabel(button).map(label => unlikeLabels.test(label) ? 'liked' : 'unliked'));
     if (states.size !== 1) return '';
     const state = [...states][0];
@@ -154,7 +170,6 @@
     // Like/赞/点赞 can be a fixed toggle name; Unlike/已赞 are explicit active-state labels.
     return pressed === 'true' ? 'liked' : 'unliked';
   }
-  function liked(v) { return likeState(v) === 'liked'; }
   function enabled(button) {
     return !button.disabled && button.getAttribute('aria-disabled') !== 'true' && !button.closest('[inert]');
   }
@@ -164,14 +179,34 @@
         .some(button => /^(Log in|Login|登录|登入|Verify identity|验证身份|确认身份)$/i.test(
           (button.textContent || '').trim())));
   }
-  function actionReel(v) {
-    if (!v) return '';
-    const scope = container(v);
-    if (!scope || scope.querySelectorAll('video').length !== 1) return '';
-    const urls = [...new Set([...scope.querySelectorAll('a[href]')].map(a => canonical(a.href)).filter(Boolean))];
+  function actionIdentity(v, scope = v && container(v)) {
+    if (!scope || scope.querySelectorAll('video').length !== 1) return null;
+    const urls = new Set([...scope.querySelectorAll('a[href]')].map(a => canonical(a.href)).filter(Boolean));
     const route = canonical(location.href);
-    if (urls.length > 1 || urls.length === 1 && route && urls[0] !== route) return '';
-    return urls[0] || route;
+    const permalink = urls.size === 1 ? urls.values().next().value : '';
+    if (urls.size > 1 || permalink && route && permalink !== route || !permalink && !route) return null;
+    return {scope, reel: permalink || route, permalink};
+  }
+  function actionReel(v) {
+    const identity = actionIdentity(v);
+    return identity ? identity.reel : '';
+  }
+  function likeAnchor(v, identity = actionIdentity(v)) {
+    if (!identity || v.closest('[aria-hidden="true"],[hidden],[inert]')
+        || v.currentSrc && v.src && v.currentSrc !== v.src) return null;
+    const {scope, reel, permalink} = identity;
+    const source = v.currentSrc || v.src || '';
+    if (source && sourceOwners.has(source) && sourceOwners.get(source) !== reel) return null;
+    const card = likeCardOwners.get(scope);
+    const previous = card || lastLikeAnchor;
+    // A recycled card needs its own matching permalink before it can act for a new URL.
+    if (card && card.reel !== reel && (!permalink || source && source === card.source)) return null;
+    if (previous && previous.reel === reel && !permalink && (previous.source ? source !== previous.source
+        : scope !== previous.scope || v !== previous.video)) return null;
+    const anchor = {scope, reel, permalink, video: v, source};
+    likeCardOwners.set(scope, anchor);
+    lastLikeAnchor = anchor;
+    return anchor;
   }
   function actionAllowed(op = null, ignoreMenus = false) {
     if (!reelsPage() || document.hidden || window.__reelsTvPaused || changingFrom || loginDialog()) return false;
@@ -186,22 +221,40 @@
       && container(op.video) === op.scope && actionReel(op.video) === op.reel
       && (op.video.currentSrc || op.video.src || '') === op.source;
   }
-  function cancelActions() { pendingAction = null; reported = ''; }
+  function sameLikePage(op) {
+    return location.pathname === op.path && actionAllowed(op, true);
+  }
+  function cancelActions() { pendingAction = null; reported = ''; reportedLike = ''; }
+  function publishLike(url, heart) {
+    if (pendingAction || !window.ReelsTv || typeof ReelsTv.likeState !== 'function') return;
+    const likeReport = heart ? url + heart : '';
+    if (reportedLike === likeReport) return;
+    reportedLike = likeReport;
+    if (heart) ReelsTv.likeState(url, heart === 'liked');
+  }
   function actionResult(op, outcome, preferenceConfirmed = false) {
-    if (pendingAction !== op || !(preferenceConfirmed ? actionAllowed(op)
-        : sameActionReel(op, outcome === 'unavailable' || outcome === 'unconfirmed'))) { cancelActions(); return; }
+    if (pendingAction !== op) return;
+    const allowed = op.action === 'like' ? sameLikePage(op) : preferenceConfirmed ? actionAllowed(op)
+      : sameActionReel(op, outcome === 'unavailable' || outcome === 'unconfirmed');
+    if (!allowed) { cancelActions(); return; }
     pendingAction = null;
+    if (op.action === 'like') reportedLike = '';
     if (window.ReelsTv && typeof ReelsTv.actionResult === 'function') {
       ReelsTv.actionResult(op.action, op.reel, outcome, op.requestId);
+    }
+    if (op.action === 'like' && actionAllowed()) {
+      const anchor = likeAnchor(video());
+      if (likeStillCurrent(op, anchor)) publishLike(anchor.reel, likeState(likeButton(anchor)));
     }
   }
   function beginAction(action, expectedReel, requestId) {
     if (!actionAllowed() || typeof requestId !== 'string' || !requestId || pendingAction) return null;
     const v = video();
-    const reel = actionReel(v);
+    const anchor = action === 'like' ? likeAnchor(v) : null;
+    const reel = action === 'like' ? anchor && anchor.reel : actionReel(v);
     if (!reel || expectedReel !== reel) return null;
     const op = {action, reel, requestId, video: v, scope: container(v), path: location.pathname,
-      source: v.currentSrc || v.src || '', started: Date.now()};
+      source: v.currentSrc || v.src || '', started: Date.now(), anchor};
     pendingAction = op;
     return op;
   }
@@ -225,6 +278,33 @@
     actionResult(op, 'submitted', true);
     return true;
   }
+  function likeStillCurrent(op, anchor) {
+    const initial = op.anchor;
+    // A matching card permalink can vouch for a new media node or source after a rerender.
+    return anchor && anchor.reel === op.reel && (anchor.permalink || anchor.scope === initial.scope
+      && anchor.source === initial.source && (anchor.video === initial.video || anchor.source));
+  }
+  function observeLike(op) {
+    if (pendingAction !== op) return;
+    if (!sameLikePage(op)) { cancelActions(); return; }
+    if (!actionAllowed(op)) { actionResult(op, 'unconfirmed'); return; }
+    const v = video();
+    const identity = actionIdentity(v);
+    if (identity && identity.reel !== op.reel) { cancelActions(); return; }
+    const anchor = likeAnchor(v);
+    const button = likeStillCurrent(op, anchor) ? likeButton(anchor) : null;
+    const state = likeState(button);
+    const now = Date.now();
+    if (state && state !== op.before) {
+      const previous = op.observed;
+      if (!previous || previous.button !== button || previous.video !== anchor.video || previous.scope !== anchor.scope
+          || previous.source !== anchor.source || previous.state !== state) {
+        op.observed = {button, video: anchor.video, scope: anchor.scope, source: anchor.source, state, since: now};
+      } else if (now - previous.since >= 600) { actionResult(op, state); return; }
+    } else op.observed = null;
+    if (now - op.started >= 4000) { actionResult(op, 'unconfirmed'); return; }
+    setTimeout(() => observeLike(op), 150);
+  }
   function observeAction(op) {
     if (pendingAction !== op) return;
     if (op.action === 'notInterested' && op.optionClicked) {
@@ -237,13 +317,7 @@
     }
     if (!sameActionReel(op, true)) { cancelActions(); return; }
     if (!actionAllowed(op)) { actionResult(op, 'unavailable'); return; }
-    if (op.action === 'like') {
-      const state = likeState(op.video);
-      if (state && state !== op.before) {
-        if (op.observedState !== state) { op.observedState = state; op.observedSince = Date.now(); }
-        else if (Date.now() - op.observedSince >= 600) { actionResult(op, state); return; }
-      } else { op.observedState = ''; }
-    } else if (!op.optionClicked) {
+    if (!op.optionClicked) {
       const menus = visibleMenus().filter(menu => !op.menus.has(menu));
       if (menus.length > 1) { actionResult(op, 'unavailable'); return; }
       if (menus.length === 1) {
@@ -277,16 +351,17 @@
     const source = v.currentSrc || v.src || '';
     if (!source || !url || v.currentSrc && v.src && v.currentSrc !== v.src
         || sourceOwners.has(source) && sourceOwners.get(source) !== url
-        || changingMedia && changingMedia.node === v && changingMedia.source === source) {
+        || changingMedia && changingMedia.reel !== url && changingMedia.node === v && changingMedia.source === source) {
       sourceCandidate = null;
       return '';
     }
     if (!sourceCandidate || sourceCandidate.node !== v || sourceCandidate.url !== url
         || sourceCandidate.source !== source) {
-      sourceCandidate = {node: v, url, source, since: Date.now()};
+      const candidate = sourceCandidate = {node: v, url, source, since: Date.now()};
+      setTimeout(() => { if (sourceCandidate === candidate) report(); }, sourceSettle);
       return '';
     }
-    if (Date.now() - sourceCandidate.since < 650) return '';
+    if (Date.now() - sourceCandidate.since < sourceSettle) return '';
     sourceOwners.set(source, url);
     if (sourceOwners.size > 16) sourceOwners.delete(sourceOwners.keys().next().value);
     changingMedia = null;
@@ -297,7 +372,8 @@
       const op = pendingAction;
       if (!confirmPreference(op) && actionAllowed(op) && !sameActionReel(op, true)) return;
     }
-    if (pendingAction && !sameActionReel(pendingAction, true)) cancelActions();
+    if (pendingAction && !(pendingAction.action === 'like' ? sameLikePage(pendingAction)
+        : sameActionReel(pendingAction, true))) cancelActions();
     if (!reelsPage()) return;
     document.querySelectorAll('video,audio').forEach(pauseWebMedia);
     if (document.hidden || window.__reelsTvPaused) return;
@@ -311,30 +387,47 @@
       v.style.setProperty('object-fit', 'contain', 'important');
       if (!seen.has(v)) {
         seen.add(v);
-        ['play', 'pause', 'loadeddata', 'error', 'ended'].forEach(name => v.addEventListener(name, report));
+        ['play', 'pause', 'loadstart', 'loadedmetadata', 'loadeddata', 'emptied', 'error', 'ended']
+          .forEach(name => v.addEventListener(name, report));
       }
     }
-    const url = v ? reelUrl(v) : canonical(location.href);
+    const scope = v && container(v);
+    const url = v ? reelUrl(v, scope) : canonical(location.href);
     if (!v || !url) sourceCandidate = null;
+    // An address-bar change alone does not identify a video still using the previous source.
+    const oldCard = changingMedia && v && url !== changingMedia.reel
+      && changingMedia.source === (v.currentSrc || v.src || '') && !actionIdentity(v, scope)?.permalink;
     if (changingFrom) {
-      if ((!url || url === changingFrom) && Date.now() - changeStarted < 8000) return;
+      const route = canonical(location.href);
+      const moved = v && url && url !== changingFrom && (!route || url === route) && !oldCard;
+      if (!moved && Date.now() - changeStarted < switchWindow) return;
       changingFrom = '';
+      if (!moved && (!v || !url || route && url !== route)) return;
     }
-    const state = [url, v ? liked(v) : false, !!url, !!v && !v.paused && !v.ended && !v.error];
+    if (oldCard) return;
+    const identity = v && actionIdentity(v, scope);
+    const mayAct = !!v && !!url && actionAllowed();
+    const anchor = mayAct ? likeAnchor(v, identity) : null;
+    if (pendingAction && pendingAction.action === 'like' && url && url !== pendingAction.reel) cancelActions();
+    const like = anchor && anchor.reel === url ? likeButton(anchor) : null;
+    const heart = likeState(like);
+    const state = [url, heart === 'liked', !!url, !!v && !v.paused && !v.ended && !v.error];
     const encoded = JSON.stringify(state);
-    if (encoded !== reported && window.ReelsTv && typeof ReelsTv.state === 'function') {
+    // The feed can briefly report no Reel while its card rerenders; do not clear the pending native request.
+    if ((url || !pendingAction || pendingAction.action !== 'like') && encoded !== reported
+        && window.ReelsTv && typeof ReelsTv.state === 'function') {
       reported = encoded;
       ReelsTv.state(...state);
     }
+    publishLike(url, heart);
     if (!visibleMenus().length && window.ReelsTv && typeof ReelsTv.controls === 'function') {
-      const like = v && likeButton(v);
-      const menus = v ? currentControls(v, moreLabels) : [];
-      const available = !!v && !!url && actionReel(v) === url && actionAllowed();
-      const capabilities = [available && !!like && !!likeState(v) && enabled(like),
-        available && menus.length === 1 && enabled(menus[0])];
+      const identified = identity?.reel === url;
+      const menus = identified ? currentControls(v, moreLabels, scope, url) : [];
+      const available = mayAct && identified;
+      const capabilities = [!!heart, available && menus.length === 1 && enabled(menus[0])];
       const labels = [];
-      if (v && actionReel(v) === url) {
-        for (const icon of container(v).querySelectorAll('svg[aria-label]')) {
+      if (identified) {
+        for (const icon of scope.querySelectorAll('svg[aria-label]')) {
           if (visibleArea(icon) <= 0 || icon.closest('article') !== v.closest('article')
               || icon.closest('[role="dialog"],[role="menu"]') !== v.closest('[role="dialog"],[role="menu"]')) continue;
           const label = (icon.getAttribute('aria-label') || '').replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim().slice(0, 64);
@@ -350,9 +443,15 @@
       if (source) ReelsTv.source(url, source);
     }
   }
-  function change(direction) {
+  function checkSwitch(started) {
+    if (changeStarted !== started || !changingFrom || !reelsPage()
+        || document.hidden || window.__reelsTvPaused) return;
+    report();
+    if (changingFrom && changeStarted === started)
+      setTimeout(() => checkSwitch(started), Date.now() - started < 1000 ? 100 : 250);
+  }
+  function change(direction, expectedReel) {
     if (pendingAction && pendingAction.action === 'notInterested') return false;
-    cancelActions();
     if (!actionAllowed() || /\/embed\/?$/.test(location.pathname)) return false;
     const label = direction < 0 ? /^(Go to previous reels?|前往上一条 Reels)$/i
       : /^(Go to next reels?|前往下一条 Reels)$/i;
@@ -361,34 +460,36 @@
         && !node.disabled && node.getAttribute('aria-disabled') !== 'true');
     if (!button) return false;
     const v = video();
-    changingFrom = v ? reelUrl(v) : canonical(location.href);
-    changingMedia = v ? {node: v, source: v.currentSrc || v.src || ''} : null;
+    const from = v ? reelUrl(v) : canonical(location.href);
+    if (!from || expectedReel && expectedReel !== from) return false;
+    cancelActions();
+    changingFrom = from;
+    changingMedia = v ? {reel: from, node: v, source: v.currentSrc || v.src || ''} : null;
     if (changingFrom && changingMedia && changingMedia.source && !sourceOwners.has(changingMedia.source)) {
       sourceOwners.set(changingMedia.source, changingFrom);
       if (sourceOwners.size > 16) sourceOwners.delete(sourceOwners.keys().next().value);
     }
     sourceCandidate = null;
-    changeStarted = Date.now();
-    reported = '';
-    if (window.ReelsTv) ReelsTv.state('', false, true, false);
+    const started = changeStarted = Date.now();
     button.click();
-    setTimeout(report, 650);
+    setTimeout(() => checkSwitch(started), 100);
     return true;
   }
   window.TVReels = {
-    previous: () => change(-1),
-    next: () => change(1),
+    previous: expectedReel => change(-1, expectedReel),
+    next: expectedReel => change(1, expectedReel),
     like: (expectedReel, requestId) => {
       const now = Date.now();
-      if (lastLikeAt !== null && now - lastLikeAt < 2000) return false;
+      for (const [reel, at] of likeClicks) if (now - at >= 2000) likeClicks.delete(reel);
+      if (likeClicks.has(expectedReel)) return false;
       const op = beginAction('like', expectedReel, requestId);
       if (!op) return false;
-      const button = likeButton(op.video);
-      op.before = likeState(op.video);
-      if (!button || !op.before || !enabled(button)) { actionResult(op, 'unavailable'); return false; }
-      lastLikeAt = now;
+      const button = likeButton(op.anchor);
+      op.before = likeState(button);
+      if (!op.before) { actionResult(op, 'unavailable'); return false; }
+      likeClicks.set(op.reel, now);
       button.click();
-      setTimeout(() => observeAction(op), 150);
+      setTimeout(() => observeLike(op), 150);
       return true;
     },
     notInterested: (expectedReel, requestId) => {

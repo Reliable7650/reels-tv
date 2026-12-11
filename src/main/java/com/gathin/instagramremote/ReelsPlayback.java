@@ -158,6 +158,7 @@ final class ReelsPlayback {
         media.setHWDecoderEnabled(false, false);
         media.addOption(":codec=avcodec,none");
         media.addOption(":http-referrer=https://www.instagram.com/");
+        if (source.startsWith("https://")) media.addOption(":network-caching=450");
         player.setMedia(media);
         media.release();
         handler.postDelayed(firstFrameDeadline, 20_000);

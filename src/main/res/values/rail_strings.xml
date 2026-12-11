@@ -12,6 +12,7 @@
     </string-array>
     <string name="rail_like_description">Like</string>
     <string name="rail_liked_description">Liked</string>
+    <string name="rail_unliked_description">Like removed</string>
     <string name="rail_fit_description">Picture: original proportions</string>
     <string name="rail_zoom_description">Picture: automatic zoom</string>
     <string name="rail_status_playing">Playing</string>
