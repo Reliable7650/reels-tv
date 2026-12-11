@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="watch_later_title">後で見る</string>
+    <string name="watch_later_add">再生中のリールを追加</string>
+    <string name="watch_later_added">再生中のリールを追加済み</string>
+    <string name="watch_later_empty">保存したリールはありません</string>
+    <string name="watch_later_empty_hint">リールの再生中に「後で見る」を開くと追加できます。</string>
+    <string name="watch_later_item">保存したリール %1$d</string>
+    <string name="watch_later_keys">決定で再生　·　決定を長押しで削除　·　戻るで終了</string>
+    <string name="watch_later_remove_title">このリールを削除しますか？</string>
+    <string name="watch_later_remove_hint">「後で見る」からのみ削除します。</string>
+    <string name="watch_later_remove">削除</string>
+    <string name="watch_later_cancel">キャンセル</string>
+</resources>

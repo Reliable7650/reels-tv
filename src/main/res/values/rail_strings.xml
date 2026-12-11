@@ -9,6 +9,7 @@
         <item>Rotate left</item>
         <item>Not interested</item>
         <item>Picture: automatic zoom</item>
+        <item>@string/watch_later_title</item>
     </string-array>
     <string name="rail_like_description">Like</string>
     <string name="rail_liked_description">Liked</string>

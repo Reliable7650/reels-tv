@@ -73,7 +73,7 @@ public final class ReelsTvActivity extends Activity {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final SparseBooleanArray consumedKeys = new SparseBooleanArray();
     private final SparseBooleanArray heldDirections = new SparseBooleanArray();
-    private final Button[] buttons = new Button[7];
+    private final Button[] buttons = new Button[8];
     private final String[] actionRequests = new String[2];
     private final String[] actionReels = new String[2];
     private final Runnable[] actionTimeouts = new Runnable[2];
@@ -96,6 +96,7 @@ public final class ReelsTvActivity extends Activity {
     private int generation, cachedPosition;
     private boolean foreground, destroyed, pointerMode, moving, pageReady, nativePrepared, leaving, shouldPlay = true;
     private boolean awaitingLogin, authenticationPage;
+    private String watchLaterReel;
     private volatile boolean pageFailed;
     private boolean mediaFailed;
     private volatile boolean accessBlocked;
@@ -117,6 +118,12 @@ public final class ReelsTvActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        String initial = getIntent().getDataString();
+        if (getIntent().getBooleanExtra("watch_later_replay", false) && WatchLaterStore.isReel(initial)) {
+            try (WatchLaterStore store = new WatchLaterStore(this)) {
+                if (store.contains(initial)) watchLaterReel = initial;
+            }
+        }
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN
                 | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN
@@ -193,6 +200,10 @@ public final class ReelsTvActivity extends Activity {
         }
         buttons[3].setVisibility(BuildConfig.XUNLEI ? View.VISIBLE : View.GONE);
         buttons[5].setVisibility(View.GONE);
+        if (watchLaterReel != null) {
+            buttons[0].setVisibility(View.GONE);
+            buttons[1].setVisibility(View.GONE);
+        }
         for (int i = 0; i < buttons.length; i++) {
             int up = i - 1;
             while (up >= 0 && buttons[up].getVisibility() != View.VISIBLE) up--;
@@ -210,6 +221,7 @@ public final class ReelsTvActivity extends Activity {
         buttons[4].setOnClickListener(view -> rotateVideo());
         buttons[5].setOnClickListener(view -> startAction(1));
         buttons[6].setOnClickListener(view -> toggleAutoZoom());
+        buttons[7].setOnClickListener(view -> openWatchLater());
         buttons[6].setEnabled(false);
         buttons[6].setAlpha(.45f);
         buttons[2].setEnabled(false);
@@ -266,7 +278,6 @@ public final class ReelsTvActivity extends Activity {
         }
         publicUserAgent = WebSettings.getDefaultUserAgent(this);
         configureWeb();
-        String initial = getIntent().getDataString();
         if (initial != null && !officialUrl(initial)) {
             Toast.makeText(this, getString(R.string.msg_https_only), Toast.LENGTH_LONG).show();
             initial = null;
@@ -282,7 +293,7 @@ public final class ReelsTvActivity extends Activity {
             handler.post(() -> showPageError(getString(R.string.msg_offline_test)));
         } else if (!accessBlocked) web.loadUrl(requestedPage);
         else handler.post(() -> showPageError(pausedMessage()));
-        selectedButton = buttons[1];
+        selectedButton = watchLaterReel == null ? buttons[1] : buttons[7];
         selectedButton.requestFocus();
     }
 
@@ -354,7 +365,7 @@ public final class ReelsTvActivity extends Activity {
                     authenticationPage = false;
                     awaitingLogin = false;
                     pointerMode = false;
-                    selectedButton = buttons[1];
+                    selectedButton = watchLaterReel == null ? buttons[1] : buttons[7];
                 }
                 if (!pointerMode && reelsPage(url)) {
                     nativeLayer.setVisibility(View.VISIBLE);
@@ -377,7 +388,7 @@ public final class ReelsTvActivity extends Activity {
                     authenticationPage = false;
                     awaitingLogin = false;
                     pointerMode = false;
-                    selectedButton = buttons[1];
+                    selectedButton = watchLaterReel == null ? buttons[1] : buttons[7];
                     requestedPage = url;
                     if (foreground) {
                         web.evaluateJavascript("window.__reelsTvPaused=false;", null);
@@ -407,6 +418,15 @@ public final class ReelsTvActivity extends Activity {
                 if (currentURL == null) status.setText(awaitingLogin
                         ? getString(R.string.msg_login_official) : getString(R.string.msg_wait_video));
                 if (foreground && !accessBlocked && !awaitingLogin && reelsPage(url)) view.evaluateJavascript(script, null);
+                if (watchLaterReel != null && foreground && !accessBlocked && !awaitingLogin && !authenticationPage) {
+                    if (!actionPageMatches(watchLaterReel) || "/reels/".equals(Uri.parse(url).getPath())
+                            || "/reels".equals(Uri.parse(url).getPath())) {
+                        showPageError(getString(R.string.msg_video_unavailable));
+                        return;
+                    }
+                    if (!watchLaterReel.equals(currentURL)) selectReel(watchLaterReel);
+                    resumeNative();
+                }
             }
 
             @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
@@ -494,7 +514,8 @@ public final class ReelsTvActivity extends Activity {
                         .setMessage(getString(R.string.dialog_login_body))
                         .setPositiveButton(getString(R.string.action_open_official), (dialog, which) -> {
                             web.resumeTimers();
-                            web.loadUrl("https://www.instagram.com/accounts/login/?next=%2Freels%2F");
+                            String next = watchLaterReel == null ? "/reels/" : Uri.parse(watchLaterReel).getPath();
+                            web.loadUrl("https://www.instagram.com/accounts/login/?next=" + Uri.encode(next));
                         })
                         .setNegativeButton(getString(R.string.action_home), (dialog, which) -> finish())
                         .setOnCancelListener(dialog -> finish())
@@ -508,6 +529,7 @@ public final class ReelsTvActivity extends Activity {
                 if (epoch != actionEpoch || destroyed || !foreground || accessBlocked || awaitingLogin || authenticationPage
                         || pageFailed || pageDialog != null && pageDialog.isShowing()
                         || !officialUrl(web.getUrl())) return;
+                if (watchLaterReel != null && !watchLaterReel.equals(url)) return;
                 if (video && reelUrl(url) && !actionPageMatches(url)) return;
                 String nextURL = video && reelUrl(url) && actionPageMatches(url) ? url : null;
                 if (nextURL == null) {
@@ -630,7 +652,8 @@ public final class ReelsTvActivity extends Activity {
         showNativeMessage(message);
         if (!foreground) return;
         if (pageDialog != null) pageDialog.dismiss();
-        String retryURL = officialUrl(requestedPage) ? requestedPage : HOME;
+        String retryURL = watchLaterReel != null ? watchLaterReel
+                : officialUrl(requestedPage) ? requestedPage : HOME;
         pageDialog = new AlertDialog.Builder(this)
                 .setTitle(getPreferences(MODE_PRIVATE).getBoolean("authentication_pending", false)
                         ? getString(R.string.dialog_auth_title) : getString(R.string.dialog_page_title))
@@ -719,10 +742,12 @@ public final class ReelsTvActivity extends Activity {
         else {
             sourceWait = () -> {
                 if (nativeCurrent(token, expectedReel) && nativeVideo == null) {
-                    failNative(getString(R.string.msg_source_missing));
+                    if (expectedReel.equals(watchLaterReel) && actionPageMatches(expectedReel)) {
+                        resolveNative(token, expectedReel);
+                    } else failNative(getString(R.string.msg_source_missing));
                 }
             };
-            handler.postDelayed(sourceWait, 5000);
+            handler.postDelayed(sourceWait, watchLaterReel == null ? 5000 : 1800);
         }
     }
 
@@ -959,7 +984,7 @@ public final class ReelsTvActivity extends Activity {
         boolean pictureReady = nativeVideo != null && nativeVideo.hasFirstFrame();
         String path = web == null || web.getUrl() == null ? "" : Uri.parse(web.getUrl()).getPath();
         boolean embed = path != null && path.endsWith("/embed/");
-        boolean listAvailable = available && !embed && actionRequests[1] == null;
+        boolean listAvailable = watchLaterReel == null && available && !embed && actionRequests[1] == null;
         for (int i = 0; i < 2; i++) {
             buttons[i].setEnabled(listAvailable);
             buttons[i].setAlpha(listAvailable ? 1f : .45f);
@@ -976,7 +1001,7 @@ public final class ReelsTvActivity extends Activity {
         updateActionButtons();
         if (available && pictureReady && embed && (selectedButton == null || !selectedButton.isEnabled()
                 || selectedButton.getVisibility() != View.VISIBLE)) selectedButton = buttons[BuildConfig.XUNLEI ? 3 : 4];
-        if (mediaFailed && (selectedButton == buttons[3] || selectedButton == buttons[4] || selectedButton == buttons[6])) selectedButton = buttons[1];
+        if (mediaFailed && (selectedButton == buttons[3] || selectedButton == buttons[4] || selectedButton == buttons[6])) selectedButton = watchLaterReel == null ? buttons[1] : buttons[7];
         if (available && !pointerMode && selectedButton != null && selectedButton.isEnabled()
                 && selectedButton.getVisibility() == View.VISIBLE) selectedButton.requestFocus();
     }
@@ -1136,6 +1161,25 @@ public final class ReelsTvActivity extends Activity {
         status.setText(enabled ? R.string.rail_zoom_description : R.string.rail_fit_description);
     }
 
+    private void openWatchLater() {
+        if (watchLaterReel != null) {
+            finish();
+            return;
+        }
+        if (leaving || !foreground) return;
+        Intent gallery = new Intent(this, WatchLaterActivity.class);
+        if (navigationTimeout == null && !accessBlocked && !awaitingLogin && !authenticationPage && !pageFailed
+                && WatchLaterStore.isReel(currentURL) && actionPageMatches(currentURL)) {
+            gallery.putExtra("current_reel", currentURL);
+            if (currentURL.equals(nativeReel) && nativeVideo != null) {
+                byte[] thumbnail = nativeVideo.thumbnail();
+                if (thumbnail != null) gallery.putExtra("current_thumbnail", thumbnail);
+            }
+        }
+        leaving = true;
+        startActivity(gallery);
+    }
+
     private void favorite() {
         if (leaving || navigationTimeout != null) return;
         if (!foreground || !pageReady || accessBlocked || awaitingLogin || pageFailed
@@ -1281,7 +1325,7 @@ public final class ReelsTvActivity extends Activity {
     @Override public void onBackPressed() {
         cancelNavigation();
         cancelActions();
-        if (accessBlocked || pageFailed || awaitingLogin) {
+        if (watchLaterReel != null || accessBlocked || pageFailed || awaitingLogin) {
             finish();
             return;
         }
@@ -1312,6 +1356,11 @@ public final class ReelsTvActivity extends Activity {
         consumedKeys.clear();
         if (web != null) {
             web.onResume();
+            if (getPreferences(MODE_PRIVATE).getBoolean("access_paused", false)
+                    || getPreferences(MODE_PRIVATE).getBoolean("authentication_pending", false) && !awaitingLogin) {
+                accessBlocked = true;
+                retryAfter = Math.max(retryAfter, getPreferences(MODE_PRIVATE).getLong("retry_after", 0));
+            }
             if (!accessBlocked && !pageFailed) {
                 web.resumeTimers();
                 if (!awaitingLogin && reelsPage(web.getUrl())) {

@@ -8,7 +8,7 @@ import android.widget.Button;
 final class RailButton extends Button {
     private static final int[] ICONS = {R.drawable.rail_previous, R.drawable.rail_next,
             R.drawable.rail_like, R.drawable.rail_save, R.drawable.rail_rotate,
-            R.drawable.rail_not_interested, R.drawable.rail_zoom};
+            R.drawable.rail_not_interested, R.drawable.rail_zoom, R.drawable.rail_watch_later};
     private final int index;
     private final Drawable icon;
     private final Drawable alternative;

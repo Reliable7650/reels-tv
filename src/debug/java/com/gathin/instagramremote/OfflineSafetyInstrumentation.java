@@ -28,7 +28,10 @@ import java.io.FileOutputStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
@@ -48,6 +51,7 @@ public final class OfflineSafetyInstrumentation extends Instrumentation {
         Bundle output = new Bundle();
         int code = Activity.RESULT_CANCELED;
         try {
+            checkWatchLaterStore();
             checkMessageLanguages();
             checkRotation();
             checkAspectToggle();
@@ -147,6 +151,62 @@ public final class OfflineSafetyInstrumentation extends Instrumentation {
             code = Activity.RESULT_CANCELED;
         }
         finish(code, output);
+    }
+
+    private void checkWatchLaterStore() {
+        Context context = getTargetContext();
+        String older = "https://www.instagram.com/reel/OfflineWatchLater_A-1/";
+        String newer = "https://www.instagram.com/reel/offlineWatchLater_A-1/";
+        byte[] cover = new byte[WatchLaterStore.MAX_THUMBNAIL_BYTES];
+        cover[0] = 17;
+        cover[cover.length - 1] = (byte) 0xff;
+        List<String> expected;
+        try {
+            try (WatchLaterStore store = new WatchLaterStore(context)) {
+                store.remove(older);
+                store.remove(newer);
+                expected = new ArrayList<>(store.reels());
+                String[] rejected = {null, "", "https://www.instagram.com/reel//",
+                        older + "?igsh=offline", older + "#video", older.substring(0, older.length() - 1),
+                        "http://www.instagram.com/reel/Synthetic/", "https://www.instagram.com:443/reel/Synthetic/",
+                        "https://user@www.instagram.com/reel/Synthetic/", "https://www.instagram.com/OfflineUser/",
+                        "https://www.instagram.com/reel/Off%6Cine/", "https://cdninstagram.com/video.mp4",
+                        "https://www.instagram.com/reel/" + new String(new char[256]).replace('\0', 'A') + "/"};
+                for (int i = 0; i < rejected.length; i++) {
+                    String invalid = rejected[i];
+                    check("watch_later_rejects_invalid_" + i, !WatchLaterStore.isReel(invalid)
+                            && !store.add(invalid, null) && !store.contains(invalid)
+                            && store.thumbnail(invalid) == null && !store.remove(invalid));
+                }
+                check("watch_later_rejects_oversize_without_inserting",
+                        !store.add(older, new byte[cover.length + 1]) && !store.contains(older));
+                check("watch_later_accepts_bounded_cover", WatchLaterStore.isReel(older) && store.add(older, cover));
+                check("watch_later_case_distinct_and_cover_optional", store.add(newer, null) && store.contains(newer)
+                        && store.thumbnail(newer) == null);
+                expected.add(0, older);
+                expected.add(0, newer);
+                check("watch_later_newest_first", expected.equals(store.reels()));
+                check("watch_later_duplicate_keeps_cover_and_order", !store.add(older, new byte[]{1})
+                        && Arrays.equals(cover, store.thumbnail(older)) && expected.equals(store.reels()));
+            }
+            try (WatchLaterStore store = new WatchLaterStore(context)) {
+                check("watch_later_persists_after_reopen", expected.equals(store.reels()) && store.contains(older)
+                        && store.contains(newer) && Arrays.equals(cover, store.thumbnail(older))
+                        && store.thumbnail(newer) == null);
+                check("watch_later_removes_selected_only", store.remove(newer) && !store.remove(newer)
+                        && !store.contains(newer) && store.thumbnail(newer) == null
+                        && Arrays.equals(cover, store.thumbnail(older)));
+                expected.remove(newer);
+            }
+            try (WatchLaterStore store = new WatchLaterStore(context)) {
+                check("watch_later_deletion_persists", expected.equals(store.reels()) && !store.contains(newer));
+            }
+        } finally {
+            try (WatchLaterStore store = new WatchLaterStore(context)) {
+                store.remove(older);
+                store.remove(newer);
+            }
+        }
     }
 
     private void checkMessageLanguages() {
@@ -308,7 +368,7 @@ public final class OfflineSafetyInstrumentation extends Instrumentation {
                         "https://www.instagram.com/reels/", false);
                 call("updateFavorite");
                 Button[] buttons = (Button[]) get("buttons");
-                check("actions_seven_buttons_keep_indexes", buttons.length == 7
+                check("actions_eight_buttons_keep_indexes", buttons.length == 8
                         && activity.getResources().getStringArray(R.array.rail_descriptions)[3].contentEquals(buttons[3].getText())
                         && activity.getResources().getStringArray(R.array.rail_descriptions)[4].contentEquals(buttons[4].getText())
                         && activity.getString(R.string.rail_not_interested).contentEquals(buttons[5].getText()));

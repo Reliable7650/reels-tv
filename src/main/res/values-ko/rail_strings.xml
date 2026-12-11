@@ -10,6 +10,7 @@
         <item>왼쪽으로 회전</item>
         <item>관심 없음</item>
         <item>화면: 자동 확대</item>
+        <item>@string/watch_later_title</item>
     </string-array>
     <string name="rail_like_description">좋아요</string>
     <string name="rail_liked_description">좋아요 표시됨</string>

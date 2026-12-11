@@ -33,6 +33,12 @@ The application does not guarantee that a particular video, control, or account 
 
 The optional Instagram Remote Assistant accessibility service is for controlling the separate official Instagram app. Reels TV itself does not require enabling it. If enabled, Android grants the service access to window information, directional keys and gesture simulation; the service filters keys only while the official Instagram app is active and the keyboard is closed.
 
+### Watch Later
+
+Open the bookmark-and-clock button in the sidebar and choose **Add current Reel**. Open a thumbnail with **OK**, or hold **OK** on a thumbnail to remove it from the list. Back returns to the gallery while watching a saved Reel.
+
+Both editions store the Instagram link and a thumbnail on this TV. The list survives in-place updates and does not require a Xunlei account. Clearing the app’s data or uninstalling it removes the list. Playback needs internet access and an Instagram account that can view the original Reel; Watch Later does not download the video. For an independent copy of an eligible video you may save, use the optional Xunlei Cloud Drive edition.
+
 ### Optional Xunlei Cloud Drive edition
 
 In the Xunlei Cloud Drive edition, the cloud button opens the official Xunlei website inside Reels TV; no companion app is required. Sign in to your own Xunlei account in that window and create a folder named exactly `Reels TV` at the root of your cloud drive before saving. If the folder is missing, create it yourself and try again. The official website may display Chinese regardless of the app language.

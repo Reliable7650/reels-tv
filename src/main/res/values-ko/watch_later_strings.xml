@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="watch_later_title">나중에 보기</string>
+    <string name="watch_later_add">재생 중인 릴스 추가</string>
+    <string name="watch_later_added">재생 중인 릴스를 추가함</string>
+    <string name="watch_later_empty">저장한 릴스가 없습니다</string>
+    <string name="watch_later_empty_hint">릴스 재생 중에 ‘나중에 보기’를 열면 목록에 추가할 수 있습니다.</string>
+    <string name="watch_later_item">저장한 릴스 %1$d</string>
+    <string name="watch_later_keys">확인으로 재생 · 확인을 길게 눌러 삭제 · 뒤로 가기</string>
+    <string name="watch_later_remove_title">이 릴스를 삭제할까요?</string>
+    <string name="watch_later_remove_hint">‘나중에 보기’ 목록에서만 삭제됩니다.</string>
+    <string name="watch_later_remove">삭제</string>
+    <string name="watch_later_cancel">취소</string>
+</resources>

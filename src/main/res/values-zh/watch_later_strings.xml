@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="watch_later_title">稍后再看</string>
+    <string name="watch_later_add">加入当前视频</string>
+    <string name="watch_later_added">当前视频已加入</string>
+    <string name="watch_later_empty">还没有收藏的视频</string>
+    <string name="watch_later_empty_hint">播放视频时打开「稍后再看」，就可以将它加入这里。</string>
+    <string name="watch_later_item">已收藏的视频 %1$d</string>
+    <string name="watch_later_keys">按确认键播放　·　长按确认键移除　·　按返回键退出</string>
+    <string name="watch_later_remove_title">移除这条视频？</string>
+    <string name="watch_later_remove_hint">视频只会从「稍后再看」中移除。</string>
+    <string name="watch_later_remove">移除</string>
+    <string name="watch_later_cancel">取消</string>
+</resources>

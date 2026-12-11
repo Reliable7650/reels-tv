@@ -3,6 +3,7 @@ package com.gathin.instagramremote;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.graphics.Matrix;
 import android.graphics.SurfaceTexture;
 import android.net.Uri;
 import android.os.Handler;
@@ -19,6 +20,7 @@ import org.videolan.libvlc.MediaPlayer;
 import org.videolan.libvlc.interfaces.IVLCVout;
 import org.videolan.libvlc.interfaces.IMedia;
 
+import java.io.ByteArrayOutputStream;
 import java.util.ArrayList;
 import java.util.Arrays;
 
@@ -329,6 +331,31 @@ final class ReelsPlayback {
 
     public String decoderName() {
         return ready ? "libvlc/avcodec (software)" : "";
+    }
+
+    byte[] thumbnail() {
+        if (released || failed || !firstFrame || visibleWidth <= 0 || visibleHeight <= 0
+                || !textureView.isAvailable()) return null;
+        double aspect = (double) visibleWidth * sarNumerator / sarDenominator / visibleHeight;
+        int width = Math.max(1, (int) Math.round(320 * Math.min(1, aspect)));
+        int height = Math.max(1, (int) Math.round(320 * Math.min(1, 1 / aspect)));
+        Bitmap frame;
+        try { frame = textureView.getBitmap(width, height); }
+        catch (IllegalStateException unavailable) { return null; }
+        if (frame == null) return null;
+        Bitmap picture = frame;
+        try {
+            if (rotationDegrees != 0) {
+                Matrix rotation = new Matrix();
+                rotation.postRotate(rotationDegrees);
+                picture = Bitmap.createBitmap(frame, 0, 0, frame.getWidth(), frame.getHeight(), rotation, true);
+            }
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            return picture.compress(Bitmap.CompressFormat.JPEG, 82, bytes) ? bytes.toByteArray() : null;
+        } finally {
+            if (picture != frame) picture.recycle();
+            frame.recycle();
+        }
     }
 
     public boolean hasFirstFrame() {

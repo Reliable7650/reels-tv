@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="watch_later_title">Watch Later</string>
+    <string name="watch_later_add">Add current Reel</string>
+    <string name="watch_later_added">Current Reel added</string>
+    <string name="watch_later_empty">No saved Reels yet</string>
+    <string name="watch_later_empty_hint">Open Watch Later while a Reel is playing to add it here.</string>
+    <string name="watch_later_item">Saved Reel %1$d</string>
+    <string name="watch_later_keys">OK to play  ·  Hold OK to remove  ·  Back to return</string>
+    <string name="watch_later_remove_title">Remove this Reel?</string>
+    <string name="watch_later_remove_hint">This only removes it from Watch Later.</string>
+    <string name="watch_later_remove">Remove</string>
+    <string name="watch_later_cancel">Cancel</string>
+</resources>

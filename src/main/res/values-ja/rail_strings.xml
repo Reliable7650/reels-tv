@@ -10,6 +10,7 @@
         <item>左に回転</item>
         <item>興味なし</item>
         <item>画面：自動拡大</item>
+        <item>@string/watch_later_title</item>
     </string-array>
     <string name="rail_like_description">いいね</string>
     <string name="rail_liked_description">いいね済み</string>

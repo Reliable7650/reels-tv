@@ -10,6 +10,7 @@
         <item>向左旋轉</item>
         <item>不感興趣</item>
         <item>畫面：自動放大</item>
+        <item>@string/watch_later_title</item>
     </string-array>
     <string name="rail_like_description">讚</string>
     <string name="rail_liked_description">已按讚</string>
